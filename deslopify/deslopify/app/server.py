@@ -50,6 +50,7 @@ from atelier.runner import RunManager, _accounts_of
 from atelier.spec import RunSpec, new_run_id
 from deslopify.source import SourceError, pdf_page_count
 
+from . import keeper as programs
 from . import (agents, arxiv, catalog, conversations, cv, explain, fetch, firstask, instance, library,
                method, news, openweight, questions, ready, readings, removal, security,
                updates)
@@ -594,6 +595,13 @@ def _ai_in_use(cfg: Config, manager: RunManager, provider: str) -> bool:
                                        for h in manager.active())
 
 
+def _providers_in_use(cfg: Config, manager: RunManager, providers: set[str]) -> bool:
+    """Whether a reading running now uses any account of these providers —
+    Claude Code serves both "claude" and "open" (keeper.py)."""
+    return any(cfg.accounts[a].provider in providers
+               for h in manager.active() for a in _accounts_of(h.plan) if a in cfg.accounts)
+
+
 def create_app(cfg: Config | None = None, *, model: str | None = None,
                effort: str | None = None, max_usd: float | None = None,
                max_minutes: float | None = None,
@@ -622,6 +630,13 @@ def create_app(cfg: Config | None = None, *, model: str | None = None,
     # copy only when asked.
     updater = updater or updates.Updater(cfg.root, auto=instance.app_marker(cfg.root).is_file())
     awake = instance.KeepAwake()
+    # Codex and Claude Code, kept up to date by themselves — verified, never
+    # under a reading, on the copies that look for new versions of unpacman
+    # (keeper.py).
+    keeper = (programs.Keeper(checker, auto=updater.auto,
+                              in_use=lambda providers: _providers_in_use(cfg, manager,
+                                                                         providers))
+              if isinstance(checker, ready.Checker) else None)
 
     async def keep_awake() -> None:
         # A laptop left alone falls asleep, and a reading asleep is a reading
@@ -652,6 +667,7 @@ def create_app(cfg: Config | None = None, *, model: str | None = None,
             await asyncio.to_thread(firstask.state, app.state.deslopify.cfg)
         tasks = [asyncio.create_task(keep_awake()), asyncio.create_task(updater.watch()),
                  asyncio.create_task(tidy_signins()),
+                 *([asyncio.create_task(keeper.watch())] if keeper is not None else []),
                  # What open-weight models there are, before anyone asks.
                  asyncio.create_task(_refresh_open(app.state.deslopify)),
                  # And which models Claude Code and Codex offer (catalog.py).
@@ -1247,6 +1263,14 @@ def create_app(cfg: Config | None = None, *, model: str | None = None,
         if kind.startswith("install-") and platform.system() != "Darwin":
             raise HTTPException(400, "Installing from this page is for Macs. Install it as "
                                      "the README describes, then come back.")
+        if kind in ("install-codex", "install-claude"):
+            # Not from under a reading: Codex serves ChatGPT, Claude Code serves
+            # Claude and the open-weight models (keeper.py).
+            providers = {"codex"} if kind == "install-codex" else {"claude", "open"}
+            if _providers_in_use(st.cfg, st.manager, providers):
+                program = "Codex" if kind == "install-codex" else "Claude Code"
+                raise HTTPException(409, f"A reading is using {program} now. Update it once "
+                                         "the reading has finished.")
         if kind in ("switch-claude", "switch-codex", "revert-claude", "revert-codex"):
             # Another account would take over a reading's next steps halfway,
             # and going back signs out the account its step is running on
