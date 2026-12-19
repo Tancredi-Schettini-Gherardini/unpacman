@@ -151,6 +151,26 @@ def test_unpacmans_own_sandbox_hides_other_programs():
             '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))']
 
 
+def test_a_job_with_network_may_learn_how_this_mac_reaches_the_internet():
+    # Its proxy settings (configd) and the running of a PAC file (CFNetwork's
+    # agent): without them a tool-free call on a network whose way out is a proxy
+    # cannot get out — Codex's "workspace routing discovery failed" (2026-12-16).
+    # A job without network (LaTeX) is given neither.
+    lookups = {name: f'(allow mach-lookup (global-name "{name}"))'
+               for name in ("com.apple.SystemConfiguration.configd",
+                            "com.apple.cfnetwork.cfnetworkagent")}
+    assert tuple(lookups) == access.NETWORK_SETTINGS
+    online = access.seatbelt_profile(read=[], write=[], network=True).splitlines()
+    offline = access.seatbelt_profile(read=[], write=[], network=False).splitlines()
+    for rule in lookups.values():
+        assert rule in online and rule not in offline
+    assert "(allow network-outbound)" in online and "(allow network-outbound)" not in offline
+    # Nothing else changes: the network rules are the only difference.
+    assert [r for r in online if r not in offline] == [
+        "(allow network-outbound)", '(allow mach-lookup (global-name "com.apple.mDNSResponder"))',
+        *lookups.values()]
+
+
 def test_unsupported_platform_refuses_instead_of_unsandboxing(monkeypatch):
     monkeypatch.setattr(access.sys, "platform", "unsupported")
     with pytest.raises(access.AccessPolicyError, match="no unrestricted fallback"):
@@ -628,3 +648,123 @@ def test_live_pdf_helper_inherits_the_native_command_sandbox(tmp_path):
     result = subprocess.run(args, cwd=work, env=env, capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr[-2500:]
     assert (work / "companion.pdf").read_bytes().startswith(b"%PDF")
+
+
+# The Mac's proxy settings as a program sees them (SystemConfiguration, from
+# configd): the names in the dictionary and which kinds are on — never an address.
+_PROXY_SETTINGS = r'''
+import ctypes
+p = ctypes.c_void_p
+SC = ctypes.CDLL("/System/Library/Frameworks/SystemConfiguration.framework/SystemConfiguration")
+CF = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+SC.SCDynamicStoreCopyProxies.restype, SC.SCDynamicStoreCopyProxies.argtypes = p, [p]
+CF.CFDictionaryGetCount.restype, CF.CFDictionaryGetCount.argtypes = ctypes.c_long, [p]
+CF.CFDictionaryGetKeysAndValues.argtypes = [p, p, p]
+CF.CFStringGetCString.restype = ctypes.c_bool
+CF.CFStringGetCString.argtypes = [p, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]
+CF.CFGetTypeID.restype, CF.CFGetTypeID.argtypes = ctypes.c_ulong, [p]
+CF.CFNumberGetTypeID.restype = ctypes.c_ulong
+CF.CFNumberGetValue.argtypes = [p, ctypes.c_int, p]
+settings = SC.SCDynamicStoreCopyProxies(None)
+names = []
+if settings:
+    n = CF.CFDictionaryGetCount(settings)
+    keys, values = (p * n)(), (p * n)()
+    CF.CFDictionaryGetKeysAndValues(settings, keys, values)
+    for k, v in zip(keys, values):
+        buf = ctypes.create_string_buffer(256)
+        CF.CFStringGetCString(k, buf, 256, 0x08000100)
+        name = buf.value.decode()
+        if name.endswith("Enable") and CF.CFGetTypeID(v) == CF.CFNumberGetTypeID():
+            on = ctypes.c_int(0)
+            CF.CFNumberGetValue(v, 9, ctypes.byref(on))
+            name += f"={on.value}"
+        names.append(name)
+print(" ".join(sorted(names)))
+'''
+
+
+@_live
+@_mac
+def test_live_a_job_with_network_sees_the_macs_own_proxy_settings(tmp_path):
+    # Before 2026-12-19 a job with network was told "no proxy" whatever the Mac
+    # is set to (an empty dictionary): behind a proxy it could not get out.
+    probe = [sys.executable, "-I", "-c", _PROXY_SETTINGS]
+    outside = subprocess.run(probe, capture_output=True, text=True, timeout=30)
+    assert outside.returncode == 0, outside.stderr
+    if not outside.stdout.strip():
+        pytest.skip("this Mac reports no proxy settings at all")
+    inside = {}
+    for network in (True, False):
+        args = access.sandbox_command(probe, read=[], write=[tmp_path], network=network)
+        done = subprocess.run(args, cwd=tmp_path, env=access.clean_environment(),
+                              capture_output=True, text=True, timeout=30)
+        assert done.returncode == 0, done.stderr
+        inside[network] = done.stdout
+    assert inside[True] == outside.stdout          # the Mac's own settings
+    assert inside[False] != outside.stdout         # a job without network is not told
+
+
+# A PAC file run as CFNetwork runs it for Codex (in its agent, outside the job):
+# the kinds of route it gives for an HTTPS address.
+_PAC_RUN = r'''
+import ctypes
+p = ctypes.c_void_p
+CF = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+NET = ctypes.CDLL("/System/Library/Frameworks/CFNetwork.framework/CFNetwork")
+CF.CFStringCreateWithCString.restype = p
+CF.CFStringCreateWithCString.argtypes = [p, ctypes.c_char_p, ctypes.c_uint32]
+CF.CFURLCreateWithString.restype, CF.CFURLCreateWithString.argtypes = p, [p, p, p]
+CF.CFRunLoopGetCurrent.restype = p
+CF.CFRunLoopAddSource.argtypes = [p, p, p]
+CF.CFRunLoopRunInMode.argtypes = [p, ctypes.c_double, ctypes.c_bool]
+CF.CFRunLoopStop.argtypes = [p]
+CF.CFArrayGetCount.restype, CF.CFArrayGetCount.argtypes = ctypes.c_long, [p]
+CF.CFArrayGetValueAtIndex.restype = p
+CF.CFArrayGetValueAtIndex.argtypes = [p, ctypes.c_long]
+CF.CFDictionaryGetValue.restype, CF.CFDictionaryGetValue.argtypes = p, [p, p]
+CF.CFEqual.restype, CF.CFEqual.argtypes = ctypes.c_bool, [p, p]
+DONE = ctypes.CFUNCTYPE(None, p, p, p)
+run = NET.CFNetworkExecuteProxyAutoConfigurationScript
+run.restype, run.argtypes = p, [p, p, DONE, p]
+kind = p.in_dll(NET, "kCFProxyTypeKey")
+kinds = {"DIRECT": p.in_dll(NET, "kCFProxyTypeNone"), "HTTPS": p.in_dll(NET, "kCFProxyTypeHTTPS"),
+         "HTTP": p.in_dll(NET, "kCFProxyTypeHTTP")}
+said = []
+
+@DONE
+def done(client, proxies, error):
+    if error or not proxies:
+        said.append("FAILED")
+    else:
+        for i in range(CF.CFArrayGetCount(proxies)):
+            t = CF.CFDictionaryGetValue(CF.CFArrayGetValueAtIndex(proxies, i), kind)
+            said.append(next((k for k, v in kinds.items() if t and CF.CFEqual(t, v)), "other"))
+    CF.CFRunLoopStop(CF.CFRunLoopGetCurrent())
+
+def cf(text):
+    return CF.CFStringCreateWithCString(None, text.encode(), 0x08000100)
+
+script = cf('function FindProxyForURL(url, host) { return "PROXY 127.0.0.1:9; DIRECT"; }')
+url = CF.CFURLCreateWithString(None, cf("https://example.com/"), None)
+mode = p.in_dll(CF, "kCFRunLoopDefaultMode")
+CF.CFRunLoopAddSource(CF.CFRunLoopGetCurrent(), run(script, url, done, (p * 5)()), mode)
+CF.CFRunLoopRunInMode(mode, 15.0, False)
+print(" ".join(said) or "no answer")
+'''
+
+
+@_live
+@_mac
+def test_live_a_job_with_network_can_run_a_pac_file(tmp_path):
+    # Universities often give their proxy as a PAC file. macOS runs it in
+    # CFNetwork's agent; before 2026-12-19 every PAC file failed in a job.
+    probe = [sys.executable, "-I", "-c", _PAC_RUN]
+    outside = subprocess.run(probe, capture_output=True, text=True, timeout=40)
+    assert outside.returncode == 0, outside.stderr
+    assert outside.stdout.split() == ["HTTPS", "DIRECT"]
+    args = access.sandbox_command(probe, read=[], write=[tmp_path], network=True)
+    inside = subprocess.run(args, cwd=tmp_path, env=access.clean_environment(),
+                            capture_output=True, text=True, timeout=40)
+    assert inside.returncode == 0, inside.stderr
+    assert inside.stdout == outside.stdout

@@ -182,8 +182,21 @@ def seatbelt_profile(*, read: list[Path], write: list[Path], network: bool) -> s
     if network:
         rules += ["(allow network-outbound)",
                   '(allow mach-lookup (global-name "com.apple.mDNSResponder"))']
+        rules += [f'(allow mach-lookup (global-name "{name}"))' for name in NETWORK_SETTINGS]
     rules += _OTHER_PROGRAMS_HIDDEN
     return "\n".join(rules) + "\n"
+
+
+# How this Mac reaches the internet, for a job allowed to: its proxy settings —
+# a proxy, a PAC file or automatic discovery — which a program asks configd for,
+# and the running of a PAC file, which macOS does in CFNetwork's own agent.
+# Without the first a job is told "connect directly" whatever the Mac is set to;
+# without the second every PAC file fails to run. Where the way out is a proxy
+# such a job cannot get out at all: ChatGPT's explanations and key terms then
+# failed with Codex's "workspace routing discovery failed", while its readings,
+# which run outside this profile, worked (2026-12-16; DESIGN §39).
+NETWORK_SETTINGS = ("com.apple.SystemConfiguration.configd",
+                    "com.apple.cfnetwork.cfnetworkagent")
 
 
 # Other programs of the user, out of a job's sight: their list, their details,
