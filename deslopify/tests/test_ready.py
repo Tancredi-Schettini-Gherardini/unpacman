@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 
 from atelier.config import Account
-from deslopify.app import instance, mac, ready
+from deslopify.app import instance, keeper, mac, ready
 
 from test_app import make_pdf
 
@@ -425,6 +425,9 @@ echo "Codex CLI 9.9.9 installed successfully."
 async def test_codex_is_installed_whole_by_its_own_installer(tmp_cfg, tmp_path, monkeypatch):
     installer, seen = fake_codex_installer(tmp_path)
     monkeypatch.setattr(ready, "CODEX_INSTALLER", f"file://{installer}")
+    # OpenAI's script is the install off a Mac (keeper.py); on a Mac the
+    # verified package is, tested in test_keeper.py.
+    monkeypatch.setattr(keeper, "codex_target", lambda: None)
     home = tmp_path / "home"
     # Over the bare program Getting ready installed until 2026-10-15.
     script(home / ".local" / "bin" / "codex", 'echo "codex-cli 0.162.1"')
@@ -448,6 +451,7 @@ async def test_a_codex_install_that_fails_or_comes_out_partial_says_so(tmp_cfg, 
                                                                         monkeypatch):
     installer, _ = fake_codex_installer(tmp_path, fail=True)
     monkeypatch.setattr(ready, "CODEX_INSTALLER", f"file://{installer}")
+    monkeypatch.setattr(keeper, "codex_target", lambda: None)
     job = await until_done(ready.Checker(tmp_cfg, home=tmp_path / "a").start("install-codex"))
     assert job.state == "failed" and "could not be installed" in job.error
     assert "Could not download the Codex package" in job.error

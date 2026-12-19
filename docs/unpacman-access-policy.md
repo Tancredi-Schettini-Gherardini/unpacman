@@ -42,6 +42,12 @@ is separate from research access and remains enabled in either mode.
   filesystem. Run-specific Codex state avoids reusing previous conversations.
 - Explanations/questions use a restricted, tool-free call where supported;
   their provider process is additionally confined by macOS Seatbelt.
+  That profile lets it reach the internet the way the Mac does — DNS, the
+  Mac's proxy settings (a proxy, a PAC file or automatic discovery) and macOS's
+  own running of a PAC file — and nothing more of the system: without these, an
+  answer could not get out on a network whose way out is a proxy (2026-12-19).
+  When an answer fails, the program's last lines of error output are kept in
+  unpacman's log, without keys, tokens or the home folder's name.
 - Server-side companion PDF compilation also uses Seatbelt, disables shell
   escape and latexmk startup files, and cannot read unrelated personal files.
   Inside an already restricted paper command, it inherits that kernel sandbox;

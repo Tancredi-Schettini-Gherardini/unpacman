@@ -360,22 +360,12 @@ class Updater:
 
 def _update_claude() -> str:
     """Claude Code updates itself only when someone uses it directly — which an
-    unpacman user never does. So an update brings it along; best effort."""
-    from atelier.providers import all_adapters
+    unpacman user never does. So an update brings it along, with Anthropic's
+    own updater, keeping the new version only if it carries Anthropic's
+    signature and runs (keeper.update_claude); best effort."""
+    from .keeper import update_claude
 
-    adapter = all_adapters().get("claude")
-    exe = adapter.executable() if adapter else None
-    if not exe:
-        return ""
-    try:
-        done = subprocess.run([exe, "update"], capture_output=True, text=True,
-                              timeout=300, stdin=subprocess.DEVNULL, check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        return "Claude Code could not be updated this time; it still works as it was."
-    lines = [ln.strip() for ln in (done.stdout + done.stderr).splitlines() if ln.strip()]
-    if done.returncode != 0:
-        return "Claude Code could not be updated this time; it still works as it was."
-    return lines[-1][:200] if lines else "Claude Code is up to date."
+    return update_claude()
 
 
 class UpdateRefused(RuntimeError):

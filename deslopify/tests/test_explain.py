@@ -283,6 +283,109 @@ async def test_a_failing_cli_reports_its_own_last_words(app_cfg, tmp_path, monke
         [x async for x in explain.call(app_cfg, agent, "system", "question")]
 
 
+async def test_a_failed_answer_leaves_what_its_program_said_in_the_log(
+        app_cfg, tmp_path, monkeypatch, capsys):
+    # The page says one line; the reason was in the rest (2026-12-16: Codex's
+    # "workspace routing discovery failed"). The log — which a report and Send
+    # feedback end with — keeps the program's last different lines, without
+    # keys, tokens, time stamps or the home folder's name.
+    from pathlib import Path
+
+    from atelier.providers.codex import CodexAdapter
+    monkeypatch.setattr("atelier.access.sandbox_command", lambda argv, **kwargs: argv)
+    home = str(Path.home())
+    noise = "".join(f"2026-12-16T16:51:5{i}.1Z WARN codex: retry {i}\n" for i in range(9))
+    stderr = (noise
+              + "2026-12-16T16:51:59.7Z ERROR models: Connection failed: error sending request\n"
+              + "2026-12-16T16:51:59.8Z ERROR models: Connection failed: error sending request\n"
+              + f"auth: Bearer eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJl in {home}/.codex\n"
+              + "OPENAI_API_KEY=sk-proj-AbCdEf0123456789xyz\n"
+              + "x" * 1000 + "\n")
+    failed = [{"type": "error", "message": "Reconnecting... 1/5 (workspace routing discovery failed)"},
+              {"type": "error", "message": "workspace routing discovery failed"},
+              {"type": "turn.failed", "error": {"message": "workspace routing discovery failed"}}]
+    monkeypatch.setattr(CodexAdapter, "executable", staticmethod(
+        lambda: _fake_cli(tmp_path, failed, exit_code=1, stderr=stderr)))
+    agent = agents.Agent(account="codex", provider="codex", model="gpt-6.2-sol", effort="high")
+    with pytest.raises(explain.ExplainError) as caught:
+        [x async for x in explain.call(app_cfg, agent, "system", "question")]
+    assert str(caught.value) == "workspace routing discovery failed"     # the page: unchanged
+    log = capsys.readouterr().err.splitlines()
+    assert log[0].endswith("] An answer by ChatGPT (gpt-6.2-sol, high) failed: "
+                           "workspace routing discovery failed")
+    said = [line.strip() for line in log[1:]]
+    assert len(said) == explain.FAILURE_LINES
+    assert said == [
+        "WARN codex: retry 7", "WARN codex: retry 8",
+        "ERROR models: Connection failed: error sending request",
+        "auth: Bearer <hidden> in ~/.codex",
+        "OPENAI_API_KEY=<hidden key>",
+        "x" * explain.FAILURE_WIDTH]
+    text = "\n".join(log)
+    assert home not in text and "sk-proj" not in text and "eyJ" not in text
+    assert "question" not in text and "system" not in text     # never what was asked
+
+
+async def test_an_answer_that_comes_writes_nothing_to_the_log(app_cfg, tmp_path, monkeypatch, capsys):
+    from atelier.providers.claude import ClaudeAdapter
+    monkeypatch.setattr("atelier.access.sandbox_command", lambda argv, **kwargs: argv)
+    monkeypatch.setattr(ClaudeAdapter, "executable", staticmethod(
+        lambda: _fake_cli(tmp_path, CLAUDE_STREAM, stderr="a warning of its own\n")))
+    agent = agents.Agent(account="default", provider="claude", model="claude-haiku-4-5", effort="low")
+    got = [x async for x in explain.call(app_cfg, agent, "system", "question")]
+    assert got[-1][1].text == "An answer."
+    assert capsys.readouterr().err == ""
+
+
+async def test_an_answer_that_takes_too_long_is_logged_and_still_a_time_limit(
+        app_cfg, tmp_path, monkeypatch, capsys):
+    import time
+
+    from atelier.providers.codex import CodexAdapter
+    monkeypatch.setattr("atelier.access.sandbox_command", lambda argv, **kwargs: argv)
+    script = tmp_path / "slow-cli"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import sys, time\n"
+        "sys.stdin.read()\n"
+        "sys.stderr.write('ERROR: still trying to reach the service\\n'); sys.stderr.flush()\n"
+        "time.sleep(60)\n")
+    script.chmod(0o755)
+    monkeypatch.setattr(CodexAdapter, "executable", staticmethod(lambda: str(script)))
+    agent = agents.Agent(account="codex", provider="codex", model="gpt-6.2-sol", effort="low")
+    started = time.monotonic()
+    with pytest.raises(explain.ExplainError, match="took too long") as caught:
+        [x async for x in explain.call(app_cfg, agent, "system", "question", timeout=1.0)]
+    assert time.monotonic() - started < 10                  # stopped, not waited out
+    # The questions tell a time limit apart by its cause (questions.py, TOO_LONG).
+    assert isinstance(caught.value.__cause__, TimeoutError)
+    log = capsys.readouterr().err.splitlines()
+    assert log[0].endswith("failed: it took too long and was stopped")
+    assert log[1].strip() == "ERROR: still trying to reach the service"
+
+
+def test_keys_and_tokens_are_hidden_and_words_kept():
+    from pathlib import Path
+
+    hidden = explain._hidden
+    assert hidden("failed to refresh token: Connection failed") == \
+        "failed to refresh token: Connection failed"
+    assert hidden("Error: token expired (code 401)") == "Error: token expired (code 401)"
+    assert hidden("the model gpt-6.2-sol is not supported") == \
+        "the model gpt-6.2-sol is not supported"
+    assert hidden("Authorization: Bearer abcdef1234567890") == "Authorization: Bearer <hidden>"
+    assert hidden('{"access_token": "ya29.A0ARrdaM-abc123def456ghi", "expires_in": 3599}') == \
+        '{"access_token": "<hidden>", "expires_in": 3599}'
+    assert hidden("refresh_token=rt_9f8e7d6c5b4a3210") == "refresh_token=<hidden>"
+    assert hidden("invalid api key sk-ant-api03-AbCdEf0123456789 given") == \
+        "invalid api key <hidden key> given"
+    assert hidden("x-api-key: 0123456789abcdef0123") == "x-api-key: <hidden>"
+    assert hidden("id token eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig") == "id token <hidden token>"
+    assert hidden("proxy https://alice:s3cret@proxy.example:8080 refused") == \
+        "proxy https://<hidden>@proxy.example:8080 refused"
+    assert hidden(f"cannot open {Path.home()}/.codex/auth.json") == "cannot open ~/.codex/auth.json"
+
+
 # --------------------------------------------------------------------------
 # the service
 # --------------------------------------------------------------------------

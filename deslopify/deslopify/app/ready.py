@@ -260,6 +260,9 @@ class SignIn:
     own: bool = False
     mac_signed_in: bool = False
     mac_who: str = ""
+    # A newer release of the program than this one, when known (keeper.py):
+    # Getting ready then offers to update it, though this one still works.
+    newer: str = ""
 
     @property
     def name(self) -> str:
@@ -274,7 +277,8 @@ class SignIn:
                 "installed": self.installed, "path": self.path, "version": self.version,
                 "signed_in": self.signed_in, "who": self.who, "plan": self.plan,
                 "note": self.note, "outdated": self.outdated, "own": self.own,
-                "mac_signed_in": self.mac_signed_in, "mac_who": self.mac_who}
+                "mac_signed_in": self.mac_signed_in, "mac_who": self.mac_who,
+                "newer": self.newer}
 
 
 def _executable(provider: str) -> str | None:
@@ -311,6 +315,12 @@ async def _quietly(argv: list[str], env: dict[str, str], *, timeout: float) -> i
         with contextlib.suppress(TimeoutError, ProcessLookupError):
             await asyncio.wait_for(proc.wait(), 5)
         return -1
+
+
+def _version_numbers(text: str) -> tuple[int, int, int] | None:
+    from .catalog import version_of
+
+    return version_of(text)
 
 
 def _version(exe: str, env: dict[str, str]) -> str:
@@ -893,6 +903,8 @@ class Checker:
         # Whether a reading is using this AI ("claude", "codex") now: the
         # server, which knows the readings, says.
         self.in_use: Any = lambda provider: False
+        # The newest release of each program, as keeper.py last found it.
+        self.newest: dict[str, tuple[int, int, int]] = {}
 
     # -- measuring --------------------------------------------------------
 
@@ -923,6 +935,11 @@ class Checker:
                 status = claude_status if ai.provider == "claude" else codex_status
                 mac = status(self.signins.declared(ai.provider), exes[ai.provider])
                 ai.own, ai.mac_signed_in, ai.mac_who = True, mac.signed_in, mac.who
+        for ai in ais:
+            newest = self.newest.get(ai.provider)
+            found = _version_numbers(ai.version)
+            if ai.installed and newest and found and found < newest:
+                ai.newer = ".".join(map(str, newest))
         tex = find_tex(home=self.home)
         if tex.found:
             # Readings must use the installation measured here, wherever it is.
@@ -1059,6 +1076,54 @@ class Checker:
         job.say("Claude Code is installed. Next, sign in.")
 
     async def _install_codex(self, job: Job) -> None:
+        """OpenAI's release package, verified before any of it runs and put in
+        place only once it has passed every check (keeper.py) — never a script
+        fetched from the internet. Until 2026-12-17 this ran OpenAI's install
+        script; before 2026-10-15 it copied the bare program, which cannot run
+        a command."""
+        from . import keeper
+
+        if keeper.codex_target() is None:
+            await self._install_codex_with_script(job)
+            return
+        job.say("Looking for the newest Codex…")
+        release = await asyncio.to_thread(keeper.codex_release)
+        if release is None:
+            raise JobFailed("unpacman could not find Codex's newest release on GitHub. "
+                            "Check the internet connection and try again.")
+        with tempfile.TemporaryDirectory(prefix="unpacman-codex-") as raw:
+            archive = Path(raw) / "package.tar.gz"
+            await job.download(release.url, archive, f"Codex {release.name}", approx_mb=175,
+                               env=self._env())
+            job.say("Checking that this is OpenAI's own Codex, signed by OpenAI…")
+            try:
+                # The package as just downloaded; anything else it needs (its
+                # signature, off a Mac) fetched as keeper.py fetches it.
+                await asyncio.to_thread(
+                    keeper.install_codex, release, self.home,
+                    fetch_file=lambda url, dest: (shutil.move(archive, dest)
+                                                  if url == release.url
+                                                  else keeper.download(url, dest)))
+            except keeper.Refused as exc:
+                raise JobFailed(f"{str(exc).rstrip()} Nothing was changed: the Codex you "
+                                "had, if any, is still the one in use.") from exc
+        # This copy, not an older one elsewhere on PATH (Homebrew's, say), is
+        # the one readings use from now on — here, and after a restart
+        # (prepare_environment).
+        _prepend_path(str(local_bin(self.home)))
+        # An update keeps the sign-in Codex already had; a first install needs one.
+        account = self.cfg.default_account("codex")
+        config = (Path(account.config_dir).expanduser() if account and account.config_dir
+                  else self.home / ".codex")
+        job.say(f"Codex {release.name} is installed and up to date: ChatGPT can read again."
+                if (config / "auth.json").is_file()
+                else f"Codex {release.name} is installed. Next, sign in.")
+
+    async def _install_codex_with_script(self, job: Job) -> None:
+        """On a computer that is neither a Mac nor Linux, or a processor
+        OpenAI publishes no package for: OpenAI's own install script, as
+        before 2026-12-17 (keeper.py verifies packages for Macs and Linux,
+        which is what unpacman runs on under WSL)."""
         bindir = local_bin(self.home)
         target = bindir / "codex"
         with tempfile.TemporaryDirectory(prefix="unpacman-codex-") as raw:
@@ -1447,6 +1512,11 @@ _PLAIN: list[tuple[re.Pattern[str], str]] = [
      "(codex-code-mode-host), so it could not run a single command and wrote nothing. "
      "Update it under Getting ready (in Advanced settings) — it takes a minute — then "
      "try again."),
+    (re.compile(r"model is not supported when using codex", re.I),
+     "This model is newer than the Codex unpacman has, which ChatGPT reads with here. "
+     "unpacman brings Codex up to date by itself within a few hours; to do it now, use "
+     "Update Codex under Getting ready (in Advanced settings). Until then, choose "
+     "another model."),
     (re.compile(r"missing field code_mode_host_duration_ns", re.I),
      "Codex's file and shell helper is incompatible. Update Codex under Getting ready "
      "(in Advanced settings), then continue the draft."),
