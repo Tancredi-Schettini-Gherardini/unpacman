@@ -311,3 +311,32 @@ def test_an_own_chatgpt_sign_in_lists_only_its_own_models(tmp_cfg, tmp_path):
         tmp_path / "mac-codex", tmp_cfg.root / "var" / "codex" / "codex"]
     own = replace(mac, config_dir=signins.root(tmp_cfg) / "codex-0123abcd")
     assert catalog.codex_homes(tmp_cfg, own) == [signins.root(tmp_cfg) / "codex-0123abcd"]
+
+
+def test_a_list_written_by_a_newer_codex_offers_only_what_ours_can_run(app_cfg, tmp_path):
+    """2026-12-17: the ChatGPT app's Codex 0.174.0 refreshed the shared list
+    with GPT-6.2 Sol; unpacman's Codex 0.162.1, asked for it, answered "not
+    supported when using Codex with a ChatGPT account". A list written by a
+    newer Codex is narrowed to the models ours has built in, in its order."""
+    now = datetime(2026, 12, 17, 22, 0, tzinfo=UTC)
+    home = tmp_path / "codex-login"
+    home.mkdir()
+    listed = catalogue("gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra",
+                       at=now - timedelta(hours=1))
+    listed["client_version"] = "0.174.0"
+    (home / "models_cache.json").write_text(json.dumps(listed))
+    exe = script(tmp_path / "bin" / "codex", f"""case "$1 $2 $3" in
+  "--version  ") echo 'codex-cli 0.162.1' ;;
+  "debug models --bundled") echo '{json.dumps(catalogue("gpt-6-astra", "gpt-6.1-sol"))}' ;;
+  *) exit 2 ;;
+esac""")
+    account = replace(CODEX, config_dir=home)
+    assert catalog.ask_codex(str(exe), account, app_cfg, now=now.timestamp()) == \
+        ["gpt-6.1-sol", "gpt-6-astra"]
+    # Once ours is as new, the whole list.
+    script(exe, f"""case "$1" in --version) echo 'codex-cli 0.174.0' ;; *) exit 2 ;; esac""")
+    assert catalog.ask_codex(str(exe), account, app_cfg, now=now.timestamp()) == \
+        ["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra"]
+    # And when ours cannot say what it has built in, the list as it is.
+    script(exe, """case "$1" in --version) echo 'codex-cli 0.162.1' ;; *) exit 2 ;; esac""")
+    assert catalog.ask_codex(str(exe), account, app_cfg, now=now.timestamp())[0] == "gpt-6.2-sol"

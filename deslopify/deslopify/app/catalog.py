@@ -20,6 +20,14 @@ Fable 5.1, and Codex GPT-6.1 Sol and GPT-6 Astra. So the reader asks:
   old or younger, the list built into Codex itself (`codex debug models
   --bundled`, offline).
 
+  That folder is shared with every other Codex on the Mac — the ChatGPT app's,
+  an editor's — and the service gives each Codex the models *its* version can
+  use. A list written by a newer Codex than unpacman's offers models unpacman's
+  refuses (2026-12-17: GPT-6.2 Sol, listed by Codex 0.174.0, answered "not
+  supported when using Codex with a ChatGPT account" through unpacman's
+  0.162.1). So such a list is narrowed to the models unpacman's own Codex has
+  built in, until unpacman brings its Codex up to date (codexkeeper.py).
+
 Whatever cannot be asked — a program missing, too old, or answering in a form
 not understood — leaves the lab's own list, exactly as before. Each answer is
 kept for some hours, and asked again at once when the program itself changes
@@ -157,11 +165,33 @@ def codex_homes(cfg: Config, account: Account | None) -> list[Path]:
     return [own, cfg.root / "var" / "codex" / (account.id if account else "default")]
 
 
+def version_of(text: Any) -> tuple[int, int, int] | None:
+    """A Codex version, "codex-cli 0.162.1" or "0.174.0", as numbers."""
+    found = re.search(r"(\d+)\.(\d+)\.(\d+)", str(text or ""))
+    return (int(found[1]), int(found[2]), int(found[3])) if found else None
+
+
+def program_version(exe: str) -> tuple[int, int, int] | None:
+    """The version of this Codex, as it says; None if it does not."""
+    from atelier.access import clean_environment
+
+    with tempfile.TemporaryDirectory(prefix="unpacman-models-") as raw:
+        try:
+            done = subprocess.run(
+                [exe, "--version"], capture_output=True, text=True, timeout=TIMEOUT,
+                cwd=raw, stdin=subprocess.DEVNULL,
+                env=clean_environment() | {"HOME": raw, "CODEX_HOME": raw},
+                encoding="utf-8", errors="replace")
+        except (OSError, subprocess.SubprocessError):
+            return None
+    return version_of(done.stdout) if done.returncode == 0 else None
+
+
 def ask_codex(exe: str, account: Account | None, cfg: Config,
               now: float | None = None) -> list[str]:
     """What this Codex offers the account; [] if it cannot say."""
     now = time.time() if now is None else now
-    best: tuple[float, list[str]] | None = None
+    best: tuple[float, list[str], Any] | None = None
     for home in codex_homes(cfg, account):
         try:
             data = json.loads((home / "models_cache.json").read_text(encoding="utf-8"))
@@ -172,9 +202,21 @@ def ask_codex(exe: str, account: Account | None, cfg: Config,
             continue
         found = codex_models(data)
         if found and (best is None or at > best[0]):
-            best = (at, found)
+            best = (at, found, data.get("client_version"))
     if best is not None:
-        return best[1]
+        _, found, writer = best
+        written_by = version_of(writer)
+        ours = program_version(exe) if written_by is not None else None
+        if written_by is None or ours is None or written_by <= ours:
+            return found
+        # Written by a newer Codex: only what this one knows, in that order.
+        known = set(bundled_models(exe))
+        return [m for m in found if m in known] if known else found
+    return bundled_models(exe)
+
+
+def bundled_models(exe: str) -> list[str]:
+    """The models built into this Codex; [] if it cannot say."""
     from atelier.access import clean_environment
 
     # Built into the program: offline, and needing no sign-in.

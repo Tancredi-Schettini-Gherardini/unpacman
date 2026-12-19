@@ -16,6 +16,7 @@ import json
 import os
 import re
 import secrets
+import sys
 import tempfile
 import time
 import unicodedata
@@ -716,6 +717,56 @@ async def _lines(proc: asyncio.subprocess.Process) -> AsyncIterator[dict[str, An
                 yield event
 
 
+# When an answer fails, the page says one line — and the reason is often in the
+# rest of what the AI's program wrote ("workspace routing discovery failed" said
+# nothing of why, 2026-12-16). So the failure and the last lines of the program's
+# error output go to unpacman's own log (var/unpacman.log, for a copy started
+# from its icon), which "Copy a report" and Send feedback end with: a few lines,
+# so that the feedback's last 30 still hold the rest, and without keys, tokens or
+# the home folder's name. Error output says what went wrong, not what was asked.
+FAILURE_LINES = 6          # the program's last different lines, at most
+FAILURE_WIDTH = 240        # characters of each, at most
+_STAMP = re.compile(r"^\d{4}-\d\d-\d\d[T ][\d:.,]+Z?\s+")
+_SECRETS = (
+    (re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{6,}"), "Bearer <hidden>"),
+    (re.compile(r"\b(?:sk|pk|rk)-[A-Za-z0-9_-]{6,}"), "<hidden key>"),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}(?:\.[A-Za-z0-9_-]*)?"),
+     "<hidden token>"),
+    # A value after a secret's name — one with a digit, as keys and tokens have,
+    # so that "failed to refresh token: Connection failed" keeps its words.
+    (re.compile(r"(?i)\b((?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token"
+                r"|auth[_-]?token|token|secret|password|passwd|authorization)"
+                r"[\"']?\s*[:=]\s*[\"']?)(?=[^\s\"',;&]*\d)[^\s\"',;&]{8,}"), r"\1<hidden>"),
+    (re.compile(r"(?i)\b(https?://)[^/\s:@]+:[^/\s@]+@"), r"\1<hidden>@"),
+)
+
+
+def _hidden(text: str) -> str:
+    """`text` without what must never reach a log or a report."""
+    for pattern, replacement in _SECRETS:
+        text = pattern.sub(replacement, text)
+    return text.replace(str(Path.home()), "~")
+
+
+def _log_failure(agent: Agent, said: str, stderr: bytes) -> None:
+    """Write a failed answer to unpacman's log: `said` is what the page shows."""
+    try:
+        kept: list[str] = []
+        for raw in reversed(stderr.decode("utf-8", errors="replace").splitlines()):
+            line = _hidden(_STAMP.sub("", raw.strip()))[:FAILURE_WIDTH]
+            if line and line not in kept:
+                kept.append(line)
+                if len(kept) == FAILURE_LINES:
+                    break
+        name = agents.PROVIDER_NAMES.get(agent.provider, agent.provider)
+        lines = [f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] An answer by {name} "
+                 f"({agent.model}, {agent.effort}) failed: {_hidden(said)[:FAILURE_WIDTH]}"]
+        lines += [f"    {line}" for line in reversed(kept)]
+        print("\n".join(lines), file=sys.stderr, flush=True)
+    except Exception:                                               # noqa: BLE001
+        pass                    # the log is help, never a second failure
+
+
 async def call(cfg: Config, agent: Agent, system: str, prompt: str, *,
                timeout: float | None = None,
                web: bool = False) -> AsyncIterator[tuple[str, Any]]:
@@ -787,6 +838,7 @@ async def call(cfg: Config, agent: Agent, system: str, prompt: str, *,
         parts: list[str] = []
         answer: Answer | None = None
         failure = ""
+        late: TimeoutError | None = None
         try:
             async with asyncio.timeout(timeout):
                 async for event in _lines(proc):
@@ -825,7 +877,7 @@ async def call(cfg: Config, agent: Agent, system: str, prompt: str, *,
                                             cfg.prices.cost(agent.model, **counts), counts)
                 await proc.wait()
         except TimeoutError as exc:
-            raise ExplainError("The explanation took too long and was stopped.") from exc
+            late = exc          # said below, once what the program wrote is read
         finally:
             if proc.returncode is None:
                 with contextlib.suppress(ProcessLookupError):
@@ -836,9 +888,15 @@ async def call(cfg: Config, agent: Agent, system: str, prompt: str, *,
         stderr = b""
         with contextlib.suppress(Exception):
             stderr = await asyncio.wait_for(errors, timeout=5)
+        if late is not None:
+            _log_failure(agent, "it took too long and was stopped", stderr)
+            # Raised from the TimeoutError: the questions tell a time limit
+            # apart by it (questions.py, TOO_LONG).
+            raise ExplainError("The explanation took too long and was stopped.") from late
         if answer is None or not answer.text.strip():
             detail = failure or stderr.decode("utf-8", errors="replace").strip()
             detail = detail.splitlines()[-1] if detail else "no answer came back"
+            _log_failure(agent, detail, stderr)
             # "Not logged in · Please run /login" means little to a reader;
             # what to do about it does. Its own words follow, for whoever helps.
             from .ready import plain_failure

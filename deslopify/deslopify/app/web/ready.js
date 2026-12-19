@@ -291,8 +291,16 @@ function aiCard(provider, accounts, now, root, onDone) {
                 a.own ? ', for unpacman only' : ''].join(''));
     if (a.own) lines.push(elsewhere(provider, a));
     if (a.note) lines.push(h('div', { class: 'set-error', text: a.note }));
-    // Too old for the protections a reading runs under: one click updates it.
-    if (a.outdated && now.installable) {
+    // A newer release is out (keeper.py), though this one still works. Known
+    // only on a Mac, where unpacman can check its maker's signature.
+    if (a.newer && !a.outdated) {
+      lines.push(h('div', { class: 'ready-sub',
+        text: `${program} ${a.newer} is available` + (a.version ? ` (${here} has ${a.version})` : '')
+          + '. Newer models may need it. Only a version signed by its maker is installed.' }));
+    }
+    // Too old for the protections a reading runs under, or a newer one is
+    // out: one click updates it.
+    if ((a.outdated || a.newer) && now.installable) {
       actions.push(h('button', { class: 'primary', type: 'button', text: `Update ${program}`,
                                  onclick: () => begin(`install-${provider}`, root, onDone) }));
     }
