@@ -449,11 +449,8 @@ def protect_provider(argv: list[str], env: dict[str, str], *, cwd: Path,
     if provider == "codex":
         config = Path(env["CODEX_HOME"])
         write.append(config)
-        # auth.json is a symlink to the *selected* sign-in, not a grant on
-        # ~/.codex (which also contains private conversations and instructions).
-        auth = config / "auth.json"
-        if auth.is_file():
-            write.append(auth.resolve())  # the CLI can refresh its own token
+        # Its auth.json is a pass of its own (codex_signin.lend), so nothing in
+        # ~/.codex is granted: neither the sign-in nor the conversations there.
         if "--output-last-message" in argv:
             write.append(Path(argv[argv.index("--output-last-message") + 1]))
     else:
