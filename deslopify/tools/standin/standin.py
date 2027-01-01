@@ -446,6 +446,8 @@ def codex(argv):
     if "login" in argv[:2]:
         print("Logged in using ChatGPT (stand-in)")
         return 0
+    if argv[:1] == ["app-server"]:     # asked to renew a sign-in: it touches none
+        return 0
     if argv[:2] == ["debug", "models"]:
         log({"program": "codex", "kind": "models"})
         print(json.dumps({"models": [{"slug": slug, "visibility": "list", "priority": i + 1}

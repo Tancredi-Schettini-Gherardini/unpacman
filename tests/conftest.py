@@ -13,6 +13,20 @@ from atelier.db import Database
 REPO = Path(__file__).resolve().parents[1]
 
 
+@pytest.fixture(autouse=True)
+def no_real_codex_signin(tmp_path_factory, monkeypatch):
+    """No test may read, lend or renew the ChatGPT sign-in of whoever runs it:
+    renewing spends a token that works once. An account with no folder of its
+    own has, in tests, a sign-in folder that does not exist."""
+    from atelier import codex_signin
+
+    real = codex_signin.folder_of
+    nowhere = tmp_path_factory.getbasetemp() / "no-codex-signin"
+    monkeypatch.setattr(codex_signin, "folder_of", lambda account:
+                        real(account) if getattr(account, "config_dir", None) else nowhere)
+    monkeypatch.setattr(codex_signin, "_FAILED", {})
+
+
 @pytest.fixture
 def tmp_cfg(tmp_path: Path) -> Config:
     problems = tmp_path / "problems"

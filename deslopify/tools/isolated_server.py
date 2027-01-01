@@ -303,6 +303,10 @@ def main() -> None:
         os.environ.setdefault("STANDIN_LOG", str(root / "standin.log"))
         keep_standin_first(standin)
         print(f"  stand-in AI: {standin} (log: {os.environ['STANDIN_LOG']})")
+        # And no stand-in is asked to renew this Mac's real ChatGPT sign-in.
+        from atelier import codex_signin
+
+        codex_signin.ensure_fresh = lambda exe, folder: codex_signin.Freshness()
     (root / "papers").mkdir(parents=True, exist_ok=True)
     (root / "runs").mkdir(parents=True, exist_ok=True)
     # What the reader is told and keeps — a background, keys, a sign-up — in a

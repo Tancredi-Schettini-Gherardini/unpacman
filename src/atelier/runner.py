@@ -357,6 +357,13 @@ class RunHandle:
                 "budget_usd": pass_plan.budget_usd,
             }))
 
+        # A Codex pass starts with a sign-in that will outlast it, so that
+        # passes running side by side never renew the same one at once.
+        if (pass_plan.provider or self.plan.spec.provider) == "codex":
+            await self._renew_codex_signin(pass_plan)
+            if self._ending_run or self.state.terminal:
+                return          # stopped meanwhile: `stop` has ended the run
+
         # A Claude Code reading pass gets a private scratch of its own as it
         # starts (access.attach_claude_scratch), removed when it ends.
         if (self.plan.harness.kind == "read"
@@ -410,6 +417,21 @@ class RunHandle:
             asyncio.create_task(self._pump_stderr(), name=f"stderr:{self.run_id}"),
         ]
         asyncio.create_task(self._await_exit(), name=f"wait:{self.run_id}")
+
+    async def _renew_codex_signin(self, pass_plan: PassPlan) -> None:
+        """Renew the sign-in this pass was planned with, if it is about to
+        expire. If that fails the pass starts all the same: Codex runs outside
+        unpacman's sandbox here, and says itself what is wrong."""
+        from . import codex_signin
+
+        link = Path(pass_plan.env.get("CODEX_HOME", "")) / "auth.json"
+        if not link.is_symlink():
+            return
+        fresh = await asyncio.to_thread(codex_signin.ensure_fresh, pass_plan.argv[0],
+                                        link.resolve().parent)
+        if fresh.trouble:
+            self.notice(f"ChatGPT's sign-in is about to expire and was not renewed: "
+                        f"{fresh.trouble}", level="warn", kind="signin")
 
     # ----------------------------------------------------------------- pumps
 
