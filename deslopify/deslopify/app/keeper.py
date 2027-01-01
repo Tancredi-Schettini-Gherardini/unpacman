@@ -31,7 +31,8 @@ run. Before anything of it runs:
      the `sigstore` package's own command (`python -m sigstore verify
      identity`), installed on Linux only (pyproject.toml);
 5. it must pass unpacman's own checks (codex_unfit, codex_incomplete,
-   codex_host_issue: the protections a reading runs under are accepted).
+   codex_host_issue: the protections a reading runs under are accepted; and
+   signin_check: with a made-up sign-in, it saves one it renews).
 
 A new Claude Code comes from Anthropic's own updater (`claude update`, which
 verifies its download against Anthropic's checksums); on a Mac the version it
@@ -408,6 +409,7 @@ def codex_checks(exe: Path, expected: Version) -> str:
     """unpacman's own checks of an unpacked Codex: "" when it passes."""
     from .catalog import program_version
     from .ready import codex_host_issue, codex_incomplete, codex_unfit
+    from .signin_check import signin_trouble
 
     found = program_version(str(exe))
     if found != expected:
@@ -418,6 +420,8 @@ def codex_checks(exe: Path, expected: Version) -> str:
                 "reading.")
     if codex_incomplete(str(exe)) or codex_host_issue(str(exe), f"codex-cli {name}"):
         return f"Codex {name} lacks a part, or has one from another version."
+    if trouble := signin_trouble(str(exe)):
+        return f"Codex {name} {trouble}."
     return ""
 
 

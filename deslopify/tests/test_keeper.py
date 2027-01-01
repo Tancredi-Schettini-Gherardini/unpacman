@@ -288,6 +288,7 @@ def claude_updater(home: Path, new: str | None, *, signed: bool = True):
     return run
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="checks Apple's code signature")
 def test_claude_code_is_updated_with_anthropics_own_updater(tmp_path):
     home = tmp_path / "home"
     native_claude(home, "2.1.352")
@@ -297,12 +298,23 @@ def test_claude_code_is_updated_with_anthropics_own_updater(tmp_path):
     assert "is up to date" in keeper.update_claude(home, run=claude_updater(home, None))
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="checks Apple's code signature")
 def test_a_claude_code_update_not_signed_by_anthropic_is_undone(tmp_path):
     home = tmp_path / "home"
     native_claude(home, "2.1.352")
     said = keeper.update_claude(home, run=claude_updater(home, "2.1.360", signed=False))
     assert "still in use" in said
     assert (home / ".local" / "bin" / "claude").resolve().name == "2.1.352"
+
+
+def test_off_a_mac_anthropics_updater_alone_is_trusted(tmp_path, monkeypatch):
+    monkeypatch.setattr(keeper.sys, "platform", "linux")
+    home = tmp_path / "home"
+    native_claude(home, "2.1.352")
+    said = keeper.update_claude(home, run=claude_updater(home, "2.1.360", signed=False))
+    assert said == "Claude Code is up to date."
+    assert (home / ".local" / "bin" / "claude").resolve().name == "2.1.360"
+    assert "could not be updated" in keeper.update_claude(home, run=lambda argv: 1)
 
 
 def test_a_claude_code_not_installed_natively_is_left_alone(tmp_path):

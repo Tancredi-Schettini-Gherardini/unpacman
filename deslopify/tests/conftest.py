@@ -10,6 +10,7 @@ that gets a real body.
 from __future__ import annotations
 
 import importlib.util
+import os
 from pathlib import Path
 
 _path = Path(__file__).resolve().parents[2] / "tests" / "conftest.py"
@@ -18,6 +19,7 @@ _atelier = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_atelier)
 
 tmp_cfg = _atelier.tmp_cfg
+no_real_codex_signin = _atelier.no_real_codex_signin      # autouse, here too
 
 
 # --------------------------------------------------------------------------
@@ -79,3 +81,10 @@ class ReadyStub:
 @pytest.fixture
 def ready_stub():
     return ReadyStub
+
+
+@pytest.fixture(autouse=True)
+def path_as_it_was(monkeypatch):
+    """Installing Codex puts its folder first on this process's PATH, as it
+    should; a test's stand-in must not stay there for the tests after it."""
+    monkeypatch.setenv("PATH", os.environ.get("PATH", ""))

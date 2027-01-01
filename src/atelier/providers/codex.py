@@ -144,7 +144,8 @@ class CodexAdapter:
     # -- invocation --------------------------------------------------------
 
     def _sanitised_home(self, cfg: Config, account: Account | None,
-                        *, destination: Path | None = None) -> Path:
+                        *, destination: Path | None = None,
+                        lend: bool = False) -> Path:
         """A CODEX_HOME holding credentials and nothing else.
 
         `--ignore-user-config` does not stop `$CODEX_HOME/AGENTS.md` reaching the
@@ -152,9 +153,15 @@ class CodexAdapter:
         session — which silently invalidates any comparison between harnesses.
         Credentials are linked rather than copied so that no second copy of the
         tokens is written to disk, and so a refreshed token is not stranded here.
+
+        `lend` is for a call under unpacman's own sandbox, which cannot save a
+        renewed sign-in: `destination`, new and deleted with the call, gets a
+        copy that cannot be renewed (codex_signin.lend) instead of the link.
         """
-        source = Path(account.config_dir).expanduser() if account and account.config_dir \
-            else Path.home() / ".codex"
+        from ..codex_signin import folder_of
+        from ..codex_signin import lend as lend_signin
+
+        source = folder_of(account)
         # Kept per account under var/ rather than per run: Codex fills this with
         # caches and databases (a couple of megabytes a session), which are
         # working state, not part of the run's record.
@@ -168,6 +175,9 @@ class CodexAdapter:
             with contextlib.suppress(OSError):
                 (home / leak).unlink()
 
+        if lend:
+            lend_signin(source, home)
+            return home
         auth, target = home / "auth.json", source / "auth.json"
         if target.is_file() and not auth.exists():
             try:

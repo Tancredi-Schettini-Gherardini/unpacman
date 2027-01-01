@@ -695,8 +695,46 @@ def _codex_env(cfg: Config, account: Account | None,
     # The lab's own sanitised home: credentials and nothing else, so no personal
     # AGENTS.md reaches the model.
     env["CODEX_HOME"] = str(CodexAdapter()._sanitised_home(
-        cfg, account, destination=workdir / "provider-state/codex" if workdir else None))
+        cfg, account, destination=workdir / "provider-state/codex" if workdir else None,
+        lend=workdir is not None))
     return env
+
+
+async def _fresh_codex_signin(agent: Agent, account: Account | None) -> None:
+    """Renew ChatGPT's sign-in if it is about to expire, before a sandboxed
+    call is lent a copy that cannot be renewed (atelier.codex_signin)."""
+    from atelier import codex_signin
+    from atelier.providers.codex import CodexAdapter
+
+    if not (exe := CodexAdapter.executable()):
+        return                                  # said when the call is started
+    fresh = await asyncio.to_thread(codex_signin.ensure_fresh, exe,
+                                    codex_signin.folder_of(account))
+    if not fresh.usable:
+        _log_failure(agent, f"its sign-in could not be renewed: {fresh.trouble}", b"")
+        raise ExplainError(
+            "ChatGPT's sign-in has expired and could not be renewed. Check the internet "
+            "connection and try again; if this comes back, sign in again under Getting "
+            f"ready (in Advanced settings). (Codex: {fresh.trouble})")
+
+
+async def _fresh_claude_signin(account: Account | None) -> None:
+    """Let Claude Code renew its sign-in outside the sandbox, if it must.
+
+    In the sandbox it may read the Mac's keychain and not write it: a sign-in
+    renewed there is spent and lost, as Codex's was. `auth status` renews one
+    with under five minutes left (about eight hours' life; seen with 2.1.358),
+    saves it and asks no model. A question that is still being answered when
+    that moment comes can yet meet it (DESIGN.md §40). Whatever goes wrong here
+    is left for the question itself to say."""
+    from atelier.providers.claude import ClaudeAdapter
+
+    from .ready import _run
+
+    if (account is None or account.auth == "subscription") and (
+            exe := ClaudeAdapter.executable()):
+        await asyncio.to_thread(_run, [exe, "auth", "status", "--json"], timeout=25,
+                                env=_claude_env(account))
 
 
 def _codex_message(raw: Any) -> str:
@@ -791,6 +829,10 @@ async def call(cfg: Config, agent: Agent, system: str, prompt: str, *,
                 f"This paper is too long for {agents.full_name('open', model)} to answer from "
                 f"(about {needed:,} tokens; it holds {window:,}). Choose another AI for "
                 "explanations in Advanced settings.")
+    if agent.provider == "codex":
+        await _fresh_codex_signin(agent, account)
+    elif agent.provider == "claude":
+        await _fresh_claude_signin(account)
     with tempfile.TemporaryDirectory(prefix="deslopify-explain-") as tmp:
         workdir = Path(tmp)
         helper = None
